@@ -45,7 +45,18 @@ public class PrintCapture(int port)
         var temp = Path.Combine(Paths.Queue, $"{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.ps");
         long total;
         // While the spooler is sending, its job (with the real document name) is still in the queue.
-        var nameTask = Task.Run(() => SpoolerInfo.CurrentDocument(port));
+        // Ask repeatedly: right at connect the job is sometimes not visible in WMI yet.
+        var nameStop = new CancellationTokenSource();   // not disposed: the poll task may still read it
+        var nameTask = Task.Run(async () =>
+        {
+            for (var i = 0; i < 40; i++)
+            {
+                var d = SpoolerInfo.CurrentDocument(port);
+                if (!string.IsNullOrWhiteSpace(d)) return d;
+                try { await Task.Delay(250, nameStop.Token); } catch (OperationCanceledException) { return SpoolerInfo.CurrentDocument(port); }
+            }
+            return null;
+        });
         try
         {
             client.ReceiveTimeout = 120_000;
@@ -61,7 +72,8 @@ public class PrintCapture(int port)
         }
 
         // Standard TCP/IP ports probe the socket (0-byte connects) to check printer status; ignore those.
-        if (total == 0) { TryDelete(temp); return; }
+        if (total == 0) { nameStop.Cancel(); TryDelete(temp); return; }
+        nameStop.Cancel();   // transfer done: one last look, then stop polling
         try
         {
             var doc = await nameTask.WaitAsync(TimeSpan.FromSeconds(10), ct);
