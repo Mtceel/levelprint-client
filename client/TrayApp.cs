@@ -220,8 +220,33 @@ public class TrayApp : ApplicationContext
         }
         PrinterInstalled = PrinterSetup.IsInstalled(_cfg.ListenPort);
         _printerItem.Visible = !PrinterInstalled;
+
+        // My jobs + usage for the window. Fetched with the heartbeat while signed in.
+        if (_signedIn && hb is { SignedIn: true })
+        {
+            var ov = await _uploader.GetOverviewAsync();
+            if (ov is not null) { Overview = ov; OverviewTime = DateTime.Now; }
+        }
+        else if (!_signedIn)
+        {
+            Overview = null;
+        }
+
+        if (Demo)
+        {
+            _signedIn = true; _allowed = true; ServerReachable = true; LastContact = DateTime.Now;
+            Overview = MyOverview.Demo(); OverviewTime = DateTime.Now;
+            _display = Overview.Display; Username = Overview.User;
+        }
         RaiseState();
     }
+
+    /// <summary>LEVELPRINT_DEMO=1: show sample data (for screenshots).</summary>
+    private static readonly bool Demo = Environment.GetEnvironmentVariable("LEVELPRINT_DEMO") == "1";
+
+    /// <summary>My waiting jobs / usage from the server; null when unknown (not signed in, offline).</summary>
+    public MyOverview? Overview { get; private set; }
+    public DateTime? OverviewTime { get; private set; }
 
     private static int QueueCount()
     {
@@ -272,6 +297,7 @@ public class TrayApp : ApplicationContext
     public async Task ProcessQueueAsync()
     {
         if (Interlocked.Exchange(ref _processing, 1) == 1) return;
+        var sent = 0;
         try
         {
             if (!_cfg.IsConfigured) return;
@@ -296,6 +322,7 @@ public class TrayApp : ApplicationContext
                 {
                     case UploadOutcome.Sent:
                         TryDelete(file);
+                        sent++;
                         Balloon("LevelPrint", "Afdruk verzonden. Badge aan de printer om ze vrij te geven.", ToolTipIcon.Info);
                         break;
                     case UploadOutcome.Blocked:
@@ -315,6 +342,12 @@ public class TrayApp : ApplicationContext
             Interlocked.Exchange(ref _processing, 0);
             Queue = QueueCount();
             RaiseState();
+            // Something was sent: refresh "waiting at the printer" so the new job shows up straight away.
+            if (sent > 0 && _signedIn)
+            {
+                var ov = await _uploader.GetOverviewAsync();
+                if (ov is not null) { Overview = ov; OverviewTime = DateTime.Now; RaiseState(); }
+            }
         }
     }
 

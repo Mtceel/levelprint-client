@@ -94,6 +94,31 @@ public class Uploader
         }
     }
 
+    /// <summary>
+    /// My waiting jobs, recent jobs and usage (GET /api/client/me). Null when offline / not signed in;
+    /// <see cref="MyOverview.Unsupported"/> when the server is older and doesn't have the endpoint yet.
+    /// </summary>
+    public async Task<MyOverview?> GetOverviewAsync()
+    {
+        AuthToken? token;
+        try { token = await _auth.GetSilentAsync(); } catch { return null; }
+        if (token is null) return null;
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, "api/client/me");
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Bearer);
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            using var resp = await _http.SendAsync(req, cts.Token);
+            if (resp.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed) return MyOverview.Unsupported;
+            if (!resp.IsSuccessStatusCode) return null;
+            return await resp.Content.ReadFromJsonAsync<MyOverview>(cancellationToken: cts.Token);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     public async Task<UploadOutcome> UploadAsync(string file, CancellationToken ct)
     {
         var token = await _auth.GetSilentAsync();
