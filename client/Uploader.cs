@@ -130,6 +130,12 @@ public class Uploader
             fileContent.Headers.ContentType = new MediaTypeHeaderValue("application/postscript");
             content.Add(fileContent, "file", Path.GetFileName(file));
             content.Add(new StringContent(Environment.MachineName), "clientHost");
+            var nameFile = SpoolerInfo.NameFile(file);
+            if (File.Exists(nameFile))
+            {
+                var doc = (await File.ReadAllTextAsync(nameFile, ct)).Trim();
+                if (doc.Length > 0) content.Add(new StringContent(doc), "documentName");
+            }
 
             using var req = new HttpRequestMessage(HttpMethod.Post, "api/client/jobs") { Content = content };
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Bearer);

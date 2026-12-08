@@ -348,12 +348,12 @@ public class TrayApp : ApplicationContext
                 switch (outcome)
                 {
                     case UploadOutcome.Sent:
-                        TryDelete(file);
+                        TryDelete(file); TryDelete(SpoolerInfo.NameFile(file));
                         sent++;
                         Balloon("LevelPrint", "Afdruk verzonden. Badge aan de printer om ze vrij te geven.", ToolTipIcon.Info);
                         break;
                     case UploadOutcome.Blocked:
-                        TryDelete(file);
+                        TryDelete(file); TryDelete(SpoolerInfo.NameFile(file));
                         Balloon("LevelPrint", "Printen staat niet aan voor je account. Vraag je beheerder.", ToolTipIcon.Warning);
                         return;
                     case UploadOutcome.NoAuth:

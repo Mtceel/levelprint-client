@@ -44,6 +44,8 @@ public class PrintCapture(int port)
         Directory.CreateDirectory(Paths.Queue);
         var temp = Path.Combine(Paths.Queue, $"{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.ps");
         long total;
+        // While the spooler is sending, its job (with the real document name) is still in the queue.
+        var nameTask = Task.Run(() => SpoolerInfo.CurrentDocument(port));
         try
         {
             client.ReceiveTimeout = 120_000;
@@ -60,6 +62,12 @@ public class PrintCapture(int port)
 
         // Standard TCP/IP ports probe the socket (0-byte connects) to check printer status; ignore those.
         if (total == 0) { TryDelete(temp); return; }
+        try
+        {
+            var doc = await nameTask.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            if (!string.IsNullOrWhiteSpace(doc)) await File.WriteAllTextAsync(SpoolerInfo.NameFile(temp), doc, ct);
+        }
+        catch { /* no name: the server falls back to the title in the file */ }
         JobCaptured?.Invoke(temp);
     }
 
