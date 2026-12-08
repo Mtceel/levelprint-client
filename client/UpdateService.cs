@@ -77,4 +77,26 @@ public class UpdateService
     }
 
     private record VersionDto(string? version);
+
+    /// <summary>
+    /// Progress of the SYSTEM update task, from %ProgramData%\LevelPrint\update-status.txt
+    /// ("state|message|time", written by update-check.ps1 v0.13+). Null when there is none.
+    /// </summary>
+    public static (string State, string Message, DateTime Time)? ReadStatus()
+    {
+        try
+        {
+            var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "LevelPrint", "update-status.txt");
+            if (!File.Exists(path)) return null;
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var sr = new StreamReader(fs);
+            var parts = (sr.ReadLine() ?? "").Split('|');
+            if (parts.Length < 3 || !DateTime.TryParse(parts[2], out var t)) return null;
+            return (parts[0], parts[1], t);
+        }
+        catch
+        {
+            return null;
+        }
+    }
 }

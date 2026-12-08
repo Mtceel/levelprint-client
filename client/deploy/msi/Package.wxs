@@ -90,6 +90,13 @@
     <CustomAction Id="CaUninstall" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec64"
                   Execute="deferred" Impersonate="no" Return="ignore" />
 
+    <!-- Bij een (handmatige) upgrade de draaiende app eerst sluiten, zodat er geen "bestanden in gebruik"
+         of herstart nodig is. (Vroeger deed de deinstall-actie van de oude versie dat.) -->
+    <SetProperty Id="WixQuietExec64CmdLine" Sequence="execute" Before="StopApp"
+      Value="&quot;[System64Folder]taskkill.exe&quot; /f /im LevelPrintClient.exe" />
+    <CustomAction Id="StopApp" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec64"
+                  Execute="immediate" Return="ignore" />
+
     <!-- Start de agent meteen na installatie, in de sessie van de gebruiker die installeert
          (Impersonate=yes), zodat het tray-icoon direct verschijnt zonder opnieuw aanmelden. -->
     <SetProperty Id="WixShellExecTarget" Sequence="execute" Before="LaunchApp"
@@ -100,8 +107,11 @@
     <InstallExecuteSequence>
       <!-- CaInstall leest HKLM\SOFTWARE\LevelPrint: pas NA WriteRegistryValues (en dus na InstallFiles).
            CaUninstall voor RemoveRegistryValues, zodat de config nog leesbaar is (bestanden staan er dan ook nog). -->
+      <Custom Action="StopApp" Before="InstallValidate" Condition="NOT Installed OR REMOVE=&quot;ALL&quot;" />
       <Custom Action="CaInstall" After="WriteRegistryValues" Condition="NOT Installed" />
-      <Custom Action="CaUninstall" Before="RemoveRegistryValues" Condition="REMOVE=&quot;ALL&quot;" />
+      <!-- Niet bij een upgrade (dan zet UPGRADINGPRODUCTCODE): de nieuwe versie houdt printer + updatetaak,
+           dus die niet eerst afbreken (de updatetaak is op dat moment zelf aan het draaien). -->
+      <Custom Action="CaUninstall" Before="RemoveRegistryValues" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
       <!-- Enkel bij een interactieve install (dubbelklik, UILevel 5 / basic 4) de app starten.
            Bij een stille update (/qn, UILevel 2) niet: die draait als SYSTEM en zou de app in sessie 0
            starten (onzichtbaar + poortconflict). Na een stille update start de app bij volgende aanmelding

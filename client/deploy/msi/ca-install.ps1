@@ -25,13 +25,26 @@ $settings = [ordered]@{
 }
 $settings | ConvertTo-Json | Set-Content -Path (Join-Path $installDir "appsettings.json") -Encoding UTF8
 
-# driver + RAW-poort + printer (idempotent)
-if (-not (Get-PrinterDriver -Name $driver -ErrorAction SilentlyContinue)) { Add-PrinterDriver -Name $driver }
-if (-not (Get-PrinterPort   -Name $portName -ErrorAction SilentlyContinue)) { Add-PrinterPort -Name $portName -PrinterHostAddress "127.0.0.1" -PortNumber $port }
-if (Get-Printer -Name $printer -ErrorAction SilentlyContinue) {
-    Set-Printer -Name $printer -PortName $portName -DriverName $driver
-} else {
-    Add-Printer -Name $printer -DriverName $driver -PortName $portName
+# driver + RAW-poort + printer (idempotent). Not fatal: a spooler hiccup must not fail the whole
+# (silent) update with 1603; the app shows "Printer ontbreekt" with an "Instellen" button instead.
+$logDir = Join-Path $env:ProgramData "LevelPrint"
+try { New-Item -ItemType Directory -Force -Path $logDir | Out-Null } catch {}
+function Write-InstallLog($m) { try { "$(Get-Date -Format s)  $m" | Add-Content -Path (Join-Path $logDir "install.log") } catch {} }
+for ($try = 1; $try -le 3; $try++) {
+    try {
+        if (-not (Get-PrinterDriver -Name $driver -ErrorAction SilentlyContinue)) { Add-PrinterDriver -Name $driver }
+        if (-not (Get-PrinterPort   -Name $portName -ErrorAction SilentlyContinue)) { Add-PrinterPort -Name $portName -PrinterHostAddress "127.0.0.1" -PortNumber $port }
+        if (Get-Printer -Name $printer -ErrorAction SilentlyContinue) {
+            Set-Printer -Name $printer -PortName $portName -DriverName $driver
+        } else {
+            Add-Printer -Name $printer -DriverName $driver -PortName $portName
+        }
+        Write-InstallLog "printer $printer ok (poort $portName)"
+        break
+    } catch {
+        Write-InstallLog "printer instellen poging ${try} mislukt: $($_.Exception.Message)"
+        Start-Sleep -Seconds 3
+    }
 }
 
 # Geplande SYSTEM-taak voor automatische updates (dagelijks + bij opstarten, geen UAC).

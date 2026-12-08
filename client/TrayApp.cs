@@ -273,7 +273,7 @@ public class TrayApp : ApplicationContext
 
     public async Task CheckForUpdatesAsync()
     {
-        if (PackageInfo.IsPackaged) return;
+        if (PackageInfo.IsPackaged || UpdateBusy) return;
         UpdateText = "Zoeken naar updates…";
         RaiseState();
         var info = await _updates.CheckAsync();
@@ -285,12 +285,39 @@ public class TrayApp : ApplicationContext
 
     public void InstallUpdate()
     {
+        var started = DateTime.Now;
         var (ok, msg) = UpdateService.StartInstall();
-        UpdateText = ok
-            ? "Bijwerken gestart. LevelPrint sluit zo even af en start daarna vanzelf opnieuw."
-            : msg;
+        UpdateText = ok ? "Bijwerken gestart…" : msg;
+        UpdateBusy = ok;
         RaiseState();
+        if (!ok) return;
+
+        // Follow the task's progress (downloading → installing; the install closes and restarts the app).
+        _updateWatch?.Dispose();
+        _updateWatch = new System.Windows.Forms.Timer { Interval = 1500 };
+        _updateWatch.Tick += (_, _) =>
+        {
+            var s = UpdateService.ReadStatus();
+            if (s is { } st && st.Time >= started.AddSeconds(-5))
+            {
+                UpdateText = st.Message;
+                if (st.State is "failed" or "uptodate" or "done") { UpdateBusy = false; _updateWatch?.Stop(); }
+            }
+            else if (DateTime.Now - started > TimeSpan.FromMinutes(2))
+            {
+                // Older update script (no status file): we can't follow it, just say it's running.
+                UpdateText = "Bijwerken loopt op de achtergrond. LevelPrint start daarna vanzelf opnieuw.";
+                UpdateBusy = false; _updateWatch?.Stop();
+            }
+            if (DateTime.Now - started > TimeSpan.FromMinutes(20)) { UpdateBusy = false; _updateWatch?.Stop(); }
+            RaiseState();
+        };
+        _updateWatch.Start();
     }
+
+    private System.Windows.Forms.Timer? _updateWatch;
+    /// <summary>The update task is running (started from the window).</summary>
+    public bool UpdateBusy { get; private set; }
 
     // ---- upload queue -----------------------------------------------------------------
 

@@ -426,6 +426,7 @@ public class MainForm : Form
 
         var ver = $"Versie {DeviceInfo.ClientVersion}";
         if (PackageInfo.IsPackaged) Row("version", Green, ver, "Updates komen via de Microsoft Store.", null, null);
+        else if (a.UpdateBusy) Row("version", Blue, $"Bijwerken naar {a.NewVersion}…", a.UpdateText ?? "Bezig…", null, null);
         else if (a.NewVersion is not null) Row("version", Orange, ver, a.UpdateText ?? $"Versie {a.NewVersion} is beschikbaar", "Bijwerken", _app.InstallUpdate);
         else Row("version", a.UpdateText == "Je hebt de nieuwste versie" ? Green : Faint, ver,
             a.UpdateText ?? "Updates worden automatisch geïnstalleerd.", "Controleren", () => _ = _app.CheckForUpdatesAsync());
