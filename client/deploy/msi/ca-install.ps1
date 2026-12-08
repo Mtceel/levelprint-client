@@ -47,5 +47,16 @@ if (Test-Path $updScript) {
         $settings  = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
         Register-ScheduledTask -TaskName $taskName -Action $action -Trigger @($trigStart, $trigDaily) `
                         -Principal $principal -Settings $settings -Force | Out-Null
+
+        # "Zoek naar updates" in the app: let signed-in users START this task (read + execute only;
+        # they can't change what it runs, and update-check.ps1 still verifies hash + signature).
+        try {
+            $svc = New-Object -ComObject Schedule.Service
+            $svc.Connect()
+            $task = $svc.GetFolder("\").GetTask($taskName)
+            $sd = $task.GetSecurityDescriptor(4)            # DACL only
+            # Windows stores GRGX as 0x1200a9; check both forms so a reinstall doesn't add duplicates.
+            if ($sd -notmatch '\(A;;(GRGX|0x1200a9);;;AU\)') { $task.SetSecurityDescriptor($sd + "(A;;GRGX;;;AU)", 0) }
+        } catch { }
     } catch { }
 }

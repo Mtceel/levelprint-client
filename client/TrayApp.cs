@@ -3,17 +3,19 @@ using System.Diagnostics;
 namespace Stapel.Client;
 
 /// <summary>
-/// The tray application: owns the sign-in state, the local capture listener and the upload queue, and
-/// shows a small status menu. Starts at logon (see <see cref="Autostart"/>) and keeps running so it can
-/// catch print jobs, check "may I print?" and forward everything to the server.
+/// The application: owns the sign-in state, the local capture listener and the upload queue, shows the
+/// tray icon and the LevelPrint window (<see cref="MainForm"/>). Starts at logon (in the background) and
+/// keeps running so it can catch print jobs, check "may I print?" and forward everything to the server.
 /// </summary>
 public class TrayApp : ApplicationContext
 {
     private readonly ClientConfig _cfg;
     private readonly AuthService _auth;
     private readonly Uploader _uploader;
+    private readonly UpdateService _updates;
     private readonly PrintCapture _capture;
     private readonly CancellationTokenSource _cts = new();
+    private readonly EventWaitHandle _showSignal;
 
     private readonly NotifyIcon _tray;
     private readonly ToolStripMenuItem _statusItem;
@@ -23,34 +25,55 @@ public class TrayApp : ApplicationContext
     private readonly Control _sync;              // marshals background callbacks onto the UI thread
     private readonly System.Windows.Forms.Timer _retryTimer;
     private readonly System.Windows.Forms.Timer _statusTimer;
+    private MainForm? _form;
 
     private bool _signedIn;
     private bool? _allowed;                       // null = unknown (offline / server unreachable)
     private string? _display;
     private int _processing;                      // 0/1 guard against overlapping queue runs
 
-    public TrayApp(ClientConfig cfg)
+    // ---- state shown in the window ------------------------------------------------------
+    public event Action? StateChanged;
+    public bool Configured => _cfg.IsConfigured;
+    public bool SignedIn => _signedIn;
+    public bool? Allowed => _allowed;
+    public string? Display => _display;
+    public string? Username { get; private set; }
+    public bool? ServerReachable { get; private set; }   // null = not checked yet
+    public DateTime? LastContact { get; private set; }
+    public bool PrinterInstalled { get; private set; }
+    public int Queue { get; private set; }
+    public string? UpdateText { get; private set; }
+    public string? NewVersion { get; private set; }
+    public string ServerHost =>
+        Uri.TryCreate(_cfg.ServerBaseUrl, UriKind.Absolute, out var u) ? u.Host : _cfg.ServerBaseUrl;
+
+    public TrayApp(ClientConfig cfg, bool background, EventWaitHandle showSignal)
     {
         _cfg = cfg;
+        _showSignal = showSignal;
         _auth = new AuthService(cfg);
         _uploader = new Uploader(cfg, _auth);
+        _updates = new UpdateService(cfg);
         _capture = new PrintCapture(cfg.ListenPort);
 
         _sync = new Control();
         _ = _sync.Handle;                         // force handle creation on this (UI) thread
 
+        var openItem = new ToolStripMenuItem("LevelPrint openen", null, (_, _) => ShowWindow()) { Font = new Font(SystemFonts.MenuFont ?? Control.DefaultFont, FontStyle.Bold) };
         _statusItem = new ToolStripMenuItem("Bezig met opstarten…") { Enabled = false };
         _signInItem = new ToolStripMenuItem("Aanmelden bij Microsoft", null, (_, _) => _ = SignInAsync()) { Visible = false };
         _signOutItem = new ToolStripMenuItem("Afmelden", null, (_, _) => _ = SignOutAsync()) { Visible = false };
         _printerItem = new ToolStripMenuItem("Printer LevelPrint instellen…", null, (_, _) => SetUpPrinter(ask: false)) { Visible = false };
 
         var menu = new ContextMenuStrip();
+        menu.Items.Add(openItem);
         menu.Items.Add(_statusItem);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(_printerItem);
         menu.Items.Add(_signInItem);
         menu.Items.Add(_signOutItem);
-        menu.Items.Add(new ToolStripMenuItem("Open LevelPrint", null, (_, _) => OpenServer()));
+        menu.Items.Add(new ToolStripMenuItem("Zoek naar updates", null, (_, _) => { ShowWindow(); _ = CheckForUpdatesAsync(); }));
         if (PackageInfo.IsPackaged)
         {
             // Store uninstall can't remove the printer (no uninstall scripts in MSIX), so offer it here.
@@ -66,6 +89,7 @@ public class TrayApp : ApplicationContext
             Visible = true,
             ContextMenuStrip = menu,
         };
+        _tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) ShowWindow(); };
 
         _retryTimer = new System.Windows.Forms.Timer { Interval = Math.Max(10, _cfg.QueueRetrySeconds) * 1000 };
         _retryTimer.Tick += (_, _) => _ = ProcessQueueAsync();
@@ -76,17 +100,30 @@ public class TrayApp : ApplicationContext
         _capture.JobCaptured += OnJobCaptured;
         _capture.Failed += ex => Post(() => Balloon("LevelPrint", "Kon een afdruk niet opvangen: " + ex.Message, ToolTipIcon.Warning));
 
-        _ = StartAsync();
+        // A second start of the app (Start menu, double-click) signals us to show the window.
+        new Thread(() =>
+        {
+            while (!_cts.IsCancellationRequested)
+            {
+                try { if (_showSignal.WaitOne(1000)) Post(ShowWindow); }
+                catch { return; }
+            }
+        }) { IsBackground = true, Name = "LevelPrint show signal" }.Start();
+
+        if (!background) ShowWindow();
+        _ = StartAsync(background);
     }
 
-    private async Task StartAsync()
+    private async Task StartAsync(bool background)
     {
         Paths.EnsureAll();
+        Queue = QueueCount();
 
         if (!_cfg.IsConfigured)
         {
             _statusItem.Text = "Niet geconfigureerd (appsettings.json)";
             Balloon("LevelPrint", "De client is nog niet ingesteld (server/tenant/client-id ontbreken).", ToolTipIcon.Warning);
+            RaiseState();
             return;
         }
 
@@ -104,22 +141,41 @@ public class TrayApp : ApplicationContext
         }
 
         // MSIX/Store install: the app sets up its own printer (once, with a UAC prompt).
-        if (!PrinterSetup.IsInstalled(_cfg.ListenPort)) SetUpPrinter(ask: true);
+        PrinterInstalled = PrinterSetup.IsInstalled(_cfg.ListenPort);
+        if (!PrinterInstalled && PackageInfo.IsPackaged) SetUpPrinter(ask: true);
 
         _retryTimer.Start();
         _statusTimer.Start();
 
         await RefreshStatusAsync();
-        if (!_signedIn && authOk)
-            Balloon("LevelPrint", "Meld je één keer aan met Microsoft om te kunnen printen.", ToolTipIcon.Info);
+        if (!_signedIn && authOk && background)
+            Balloon("LevelPrint", "Meld je één keer aan met Microsoft om te kunnen printen. Klik op dit icoon.", ToolTipIcon.Info);
         await ProcessQueueAsync();
+        await CheckForUpdatesAsync();
     }
 
-    private void OnJobCaptured(string file) => Post(() => _ = ProcessQueueAsync());
+    private void OnJobCaptured(string file) => Post(() => { Queue = QueueCount(); RaiseState(); _ = ProcessQueueAsync(); });
+
+    // ---- window -------------------------------------------------------------------------
+
+    public void ShowWindow()
+    {
+        if (_form is null || _form.IsDisposed) _form = new MainForm(this);
+        if (!_form.Visible) _form.Show();
+        if (_form.WindowState == FormWindowState.Minimized) _form.WindowState = FormWindowState.Normal;
+        _form.Activate();
+        _form.BringToFront();
+    }
+
+    private void RaiseState()
+    {
+        UpdateUi();
+        StateChanged?.Invoke();
+    }
 
     // ---- sign in / out ----------------------------------------------------------------
 
-    private async Task SignInAsync()
+    public async Task SignInAsync()
     {
         var token = await _auth.SignInAsync();
         if (token is null) { Balloon("LevelPrint", "Aanmelden geannuleerd.", ToolTipIcon.Info); return; }
@@ -127,7 +183,7 @@ public class TrayApp : ApplicationContext
         await ProcessQueueAsync();
     }
 
-    private async Task SignOutAsync()
+    public async Task SignOutAsync()
     {
         await _auth.SignOutAsync();
         await RefreshStatusAsync();
@@ -135,14 +191,19 @@ public class TrayApp : ApplicationContext
 
     // ---- status -----------------------------------------------------------------------
 
-    private async Task RefreshStatusAsync()
+    public async Task RefreshStatusAsync()
     {
         AuthToken? token = null;
         try { token = await _auth.GetSilentAsync(); } catch { /* not signed in / auth unavailable */ }
         _signedIn = token is not null;
+        Username = token?.Username;
 
         // Heartbeat: always sent (also when not signed in) so the laptop shows up online in the admin.
-        var hb = await _uploader.HeartbeatAsync(token, QueueCount());
+        Queue = QueueCount();
+        var hb = await _uploader.HeartbeatAsync(token, Queue);
+        ServerReachable = hb is not null;
+        if (hb is not null) LastContact = DateTime.Now;
+
         if (!_signedIn)
         {
             _allowed = null;
@@ -157,7 +218,9 @@ public class TrayApp : ApplicationContext
             _allowed = hb.Allowed;
             _display = hb.Display ?? hb.User;
         }
-        UpdateUi();
+        PrinterInstalled = PrinterSetup.IsInstalled(_cfg.ListenPort);
+        _printerItem.Visible = !PrinterInstalled;
+        RaiseState();
     }
 
     private static int QueueCount()
@@ -173,7 +236,7 @@ public class TrayApp : ApplicationContext
 
         string text;
         if (!_signedIn) text = "Niet aangemeld";
-        else if (_allowed is null) text = $"Aangemeld als {_display ?? "?"} — server onbereikbaar";
+        else if (_allowed is null) text = $"Aangemeld als {_display ?? Username ?? "?"} — server onbereikbaar";
         else if (_allowed == true) text = $"{_display} — printen toegestaan";
         else text = $"{_display} — printen staat uit";
 
@@ -181,9 +244,32 @@ public class TrayApp : ApplicationContext
         _tray.Text = Trunc("LevelPrint — " + text, 63);
     }
 
+    // ---- updates ----------------------------------------------------------------------
+
+    public async Task CheckForUpdatesAsync()
+    {
+        if (PackageInfo.IsPackaged) return;
+        UpdateText = "Zoeken naar updates…";
+        RaiseState();
+        var info = await _updates.CheckAsync();
+        if (info is null) { UpdateText = "Kon niet controleren: server niet bereikbaar"; }
+        else if (info.Newer) { NewVersion = info.Version; UpdateText = $"Nieuwe versie {info.Version} beschikbaar"; }
+        else { NewVersion = null; UpdateText = "Je hebt de nieuwste versie"; }
+        RaiseState();
+    }
+
+    public void InstallUpdate()
+    {
+        var (ok, msg) = UpdateService.StartInstall();
+        UpdateText = ok
+            ? "Bijwerken gestart. LevelPrint sluit zo even af en start daarna vanzelf opnieuw."
+            : msg;
+        RaiseState();
+    }
+
     // ---- upload queue -----------------------------------------------------------------
 
-    private async Task ProcessQueueAsync()
+    public async Task ProcessQueueAsync()
     {
         if (Interlocked.Exchange(ref _processing, 1) == 1) return;
         try
@@ -227,12 +313,14 @@ public class TrayApp : ApplicationContext
         finally
         {
             Interlocked.Exchange(ref _processing, 0);
+            Queue = QueueCount();
+            RaiseState();
         }
     }
 
     // ---- printer setup -----------------------------------------------------------------
 
-    private void SetUpPrinter(bool ask)
+    public void SetUpPrinter(bool ask)
     {
         if (ask)
         {
@@ -244,9 +332,11 @@ public class TrayApp : ApplicationContext
         }
 
         var ok = PrinterSetup.RunElevated(PrinterSetup.SetupArg) && PrinterSetup.IsInstalled(_cfg.ListenPort);
+        PrinterInstalled = ok;
         _printerItem.Visible = !ok;
         if (ok) Balloon("LevelPrint", "Printer \"LevelPrint\" staat klaar. Kies ze bij het afdrukken.", ToolTipIcon.Info);
-        else Balloon("LevelPrint", "De printer is niet ingesteld. Kies \"Printer LevelPrint instellen\" in dit menu.", ToolTipIcon.Warning);
+        else Balloon("LevelPrint", "De printer is niet ingesteld. Probeer opnieuw via het LevelPrint-venster.", ToolTipIcon.Warning);
+        RaiseState();
     }
 
     private void RemovePrinter()
@@ -254,12 +344,14 @@ public class TrayApp : ApplicationContext
         if (MessageBox.Show("De printer \"LevelPrint\" van deze laptop verwijderen?", "LevelPrint",
                 MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
         PrinterSetup.RunElevated(PrinterSetup.RemoveArg);
-        _printerItem.Visible = !PrinterSetup.IsInstalled(_cfg.ListenPort);
+        PrinterInstalled = PrinterSetup.IsInstalled(_cfg.ListenPort);
+        _printerItem.Visible = !PrinterInstalled;
+        RaiseState();
     }
 
     // ---- helpers ----------------------------------------------------------------------
 
-    private void OpenServer()
+    public void OpenServer()
     {
         try { Process.Start(new ProcessStartInfo(_cfg.ServerBaseUrl) { UseShellExecute = true }); }
         catch { /* ignore */ }
@@ -271,10 +363,11 @@ public class TrayApp : ApplicationContext
         _tray.Visible = false;
         _retryTimer.Stop();
         _statusTimer.Stop();
+        _form?.Dispose();
         ExitThread();
     }
 
-    private void Balloon(string title, string text, ToolTipIcon icon) =>
+    public void Balloon(string title, string text, ToolTipIcon icon) =>
         _tray.ShowBalloonTip(5000, title, text, icon);
 
     private void Post(Action action)
@@ -291,7 +384,7 @@ public class TrayApp : ApplicationContext
     private static string Trunc(string s, int max) => s.Length <= max ? s : s[..max];
 
     /// <summary>Het ingebedde LevelPrint-icoon (blauw "LP"); valt terug op het systeemicoon.</summary>
-    private static Icon LoadAppIcon()
+    public static Icon LoadAppIcon()
     {
         try
         {
@@ -310,6 +403,7 @@ public class TrayApp : ApplicationContext
             _sync.Dispose();
             _retryTimer.Dispose();
             _statusTimer.Dispose();
+            _form?.Dispose();
             _cts.Dispose();
         }
         base.Dispose(disposing);

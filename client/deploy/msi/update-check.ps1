@@ -105,6 +105,26 @@ try {
     $args = @("/i", "`"$tmp`"", "/qn", "/norestart", "/l*v", "`"$mlog`"")
     $p = Start-Process msiexec.exe -ArgumentList $args -Wait -PassThru
     Write-Log "msiexec exit $($p.ExitCode) (0 of 3010 = ok)"
+
+    # The update stopped the app; start it again (in the background) for every signed-in user, via a
+    # one-off task for the Users group (we run as SYSTEM, so we can't start it in their session directly).
+    if ($p.ExitCode -in 0, 3010) {
+        try {
+            $newDir = [string](Get-ItemProperty -Path $reg).InstallDir
+            $exe = Join-Path $newDir "LevelPrintClient.exe"
+            if (Test-Path $exe) {
+                $users = ([Security.Principal.SecurityIdentifier]"S-1-5-32-545").Translate([Security.Principal.NTAccount]).Value
+                $rt = "LevelPrint Client Restart"
+                Register-ScheduledTask -TaskName $rt -Force `
+                    -Action (New-ScheduledTaskAction -Execute $exe -Argument "--background") `
+                    -Principal (New-ScheduledTaskPrincipal -GroupId $users -RunLevel Limited) | Out-Null
+                Start-ScheduledTask -TaskName $rt
+                Start-Sleep -Seconds 10
+                Unregister-ScheduledTask -TaskName $rt -Confirm:$false
+                Write-Log "app opnieuw gestart voor aangemelde gebruikers"
+            }
+        } catch { Write-Log "app herstarten mislukt: $($_.Exception.Message)" }
+    }
 } catch {
     Write-Log "install mislukt: $($_.Exception.Message)"
 } finally {

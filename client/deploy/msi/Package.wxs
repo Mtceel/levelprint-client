@@ -56,13 +56,13 @@
       </RegistryKey>
       <RegistryValue Root="HKLM" Key="SOFTWARE\Microsoft\Windows\CurrentVersion\Run"
                      Name="LevelPrintClient" Type="string"
-                     Value="&quot;[INSTALLFOLDER]LevelPrintClient.exe&quot;" />
+                     Value="&quot;[INSTALLFOLDER]LevelPrintClient.exe&quot; --background" />
     </Component>
 
     <!-- Startmenu-snelkoppeling (alle gebruikers) zodat de app overal te openen is. -->
     <StandardDirectory Id="ProgramMenuFolder">
       <Component Id="StartMenuShortcut" Guid="B2D4F6A8-1C3E-4A5B-8D7F-9E0A1B2C3D4E">
-        <Shortcut Id="AppShortcut" Name="LevelPrint Client"
+        <Shortcut Id="AppShortcut" Name="LevelPrint"
                   Description="LevelPrint - printen via je laptop"
                   Target="[INSTALLFOLDER]LevelPrintClient.exe"
                   WorkingDirectory="INSTALLFOLDER"
