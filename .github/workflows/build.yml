@@ -1,0 +1,136 @@
+name: build
+
+# Builds the LevelPrint laptop client from source, has it signed by SignPath (free code signing for
+# open source, certificate by SignPath Foundation) and publishes the MSI.
+#   push / PR     -> build; signed with the "test-signing" policy when SignPath is configured
+#   tag v*        -> build + "release-signing" policy (manual approval in SignPath) + GitHub release
+# SignPath is only used when the repository variable SIGNPATH_ORGANIZATION_ID is set
+# (and the secret SIGNPATH_API_TOKEN); without it the workflow still builds an unsigned MSI.
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write   # create the GitHub release on tags
+  actions: read     # SignPath downloads the unsigned artifact
+
+env:
+  SIGNPATH_ENABLED: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' && github.event_name != 'pull_request' }}
+  SIGNING_POLICY: ${{ startsWith(github.ref, 'refs/tags/v') && 'release-signing' || 'test-signing' }}
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Check tag matches version.txt
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $v = (Get-Content client/deploy/version.txt -TotalCount 1).Trim()
+          if ("v$v" -ne "${{ github.ref_name }}") { throw "Tag ${{ github.ref_name }} != version.txt ($v)" }
+
+      - name: Publish (self-contained single-file exe)
+        shell: pwsh
+        run: |
+          ./client/deploy/publish.ps1
+          foreach ($f in 'ca-install.ps1','ca-uninstall.ps1','update-check.ps1') {
+            Copy-Item "client/deploy/msi/$f" client/deploy/publish/ -Force
+          }
+          New-Item -ItemType Directory -Force staging/app | Out-Null
+          Copy-Item client/deploy/publish/LevelPrintClient.exe, client/deploy/publish/*.ps1 staging/app/
+
+      - name: Upload unsigned app files
+        id: upload-app
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-unsigned
+          path: staging/app/
+
+      - name: Sign app files (SignPath)
+        if: env.SIGNPATH_ENABLED == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
+          organization-id: '${{ vars.SIGNPATH_ORGANIZATION_ID }}'
+          project-slug: 'levelprint-client'
+          signing-policy-slug: '${{ env.SIGNING_POLICY }}'
+          artifact-configuration-slug: 'app'
+          github-artifact-id: '${{ steps.upload-app.outputs.artifact-id }}'
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: 'signed/app'
+
+      - name: Use signed app files
+        if: env.SIGNPATH_ENABLED == 'true'
+        shell: pwsh
+        run: Copy-Item signed/app/* client/deploy/publish/ -Force
+
+      - name: Install WiX 5
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          wix extension add -g WixToolset.Util.wixext/5.0.2
+          wix extension add -g WixToolset.UI.wixext/5.0.2
+
+      - name: Build MSI
+        shell: pwsh
+        run: ./client/deploy/msi/build-msi.ps1 -SkipPublish
+
+      - name: Upload unsigned MSI
+        id: upload-msi
+        uses: actions/upload-artifact@v4
+        with:
+          name: msi-unsigned
+          path: client/deploy/msi/LevelPrintClient.msi
+
+      - name: Sign MSI (SignPath)
+        if: env.SIGNPATH_ENABLED == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
+          organization-id: '${{ vars.SIGNPATH_ORGANIZATION_ID }}'
+          project-slug: 'levelprint-client'
+          signing-policy-slug: '${{ env.SIGNING_POLICY }}'
+          artifact-configuration-slug: 'msi'
+          github-artifact-id: '${{ steps.upload-msi.outputs.artifact-id }}'
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: 'signed/msi'
+
+      - name: Collect release files
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $msi = if (Test-Path signed/msi/LevelPrintClient.msi) { 'signed/msi/LevelPrintClient.msi' } else { 'client/deploy/msi/LevelPrintClient.msi' }
+          Copy-Item $msi dist/LevelPrintClient.msi
+          ./client/deploy/msi/write-version-json.ps1 -Msi dist/LevelPrintClient.msi
+          Get-AuthenticodeSignature dist/LevelPrintClient.msi | Format-List Status, SignerCertificate
+
+      - name: Upload MSI
+        uses: actions/upload-artifact@v4
+        with:
+          name: LevelPrintClient
+          path: dist/
+
+      - name: GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/LevelPrintClient.msi
+            dist/version.json
+          body: |
+            LevelPrint laptop client ${{ github.ref_name }}.
+
+            Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+            See the [Code signing policy](CODE_SIGNING_POLICY.md).

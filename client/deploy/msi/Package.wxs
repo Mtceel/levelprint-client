@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+
+  <Package Name="LevelPrint Client"
+           Manufacturer="LevelX"
+           Version="$(var.ProductVersion)"
+           UpgradeCode="2F6B9C44-5E7A-4B2E-9C3D-8A1F0E6D2B10"
+           Scope="perMachine"
+           Compressed="yes">
+
+    <MajorUpgrade DowngradeErrorMessage="Er is al een nieuwere versie van de LevelPrint-client geinstalleerd." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <!-- Publieke properties: instelbaar via msiexec (bv. msiexec /i LevelPrintClient.msi TENANTID=.. CLIENTID=..).
+         TENANTID/CLIENTID/APISCOPE hebben geen zinvolle standaard en worden aan de commandline meegegeven;
+         ze zijn Secure zodat ze ook in de (deferred) uitvoerfase beschikbaar blijven. -->
+    <Property Id="SERVERURL" Value="https://levelprint.levelx.be" Secure="yes" />
+    <Property Id="TENANTID" Value="6605dd09-ea3d-4fb1-b85f-3ae7b783ec61" Secure="yes" />
+    <Property Id="CLIENTID" Value="a70dad67-5a33-4067-ae3a-95498912ce18" Secure="yes" />
+    <Property Id="APISCOPE" Secure="yes" />
+    <Property Id="LISTENPORT" Value="9101" Secure="yes" />
+    <Property Id="PRINTERNAME" Value="LevelPrint" Secure="yes" />
+
+    <!-- Dubbelklik-wizard met voortgangsbalk (geen commandline nodig) + LevelX-branding. -->
+    <ui:WixUI Id="WixUI_Minimal" />
+    <WixVariable Id="WixUILicenseRtf" Value="License.rtf" />
+    <WixVariable Id="WixUIBannerBmp" Value="banner.bmp" />
+    <WixVariable Id="WixUIDialogBmp" Value="dialog.bmp" />
+
+    <!-- App-icoon voor de snelkoppeling en Programma's-en-onderdelen. -->
+    <Icon Id="AppIcon.ico" SourceFile="app.ico" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="LevelPrint Client" />
+    </StandardDirectory>
+
+    <!-- Alle gepubliceerde bestanden (incl. de ca-*.ps1 die build-msi.ps1 mee in de publish-map zet). -->
+    <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
+      <Files Include="$(var.PublishDir)\**" />
+    </ComponentGroup>
+
+    <!-- Config in het register (gelezen door de custom actions) + autostart voor elke gebruiker. -->
+    <Component Id="RegConfig" Directory="INSTALLFOLDER" Guid="A1C2E3D4-55F6-4718-8A9B-0C1D2E3F4A5B">
+      <RegistryKey Root="HKLM" Key="SOFTWARE\LevelPrint">
+        <RegistryValue Type="string" Name="ServerBaseUrl" Value="[SERVERURL]" KeyPath="yes" />
+        <RegistryValue Type="string" Name="TenantId" Value="[TENANTID]" />
+        <RegistryValue Type="string" Name="ClientId" Value="[CLIENTID]" />
+        <RegistryValue Type="string" Name="ApiScope" Value="[APISCOPE]" />
+        <RegistryValue Type="string" Name="ListenPort" Value="[LISTENPORT]" />
+        <RegistryValue Type="string" Name="PrinterName" Value="[PRINTERNAME]" />
+        <RegistryValue Type="string" Name="InstallDir" Value="[INSTALLFOLDER]" />
+        <RegistryValue Type="string" Name="InstalledVersion" Value="[ProductVersion]" />
+      </RegistryKey>
+      <RegistryValue Root="HKLM" Key="SOFTWARE\Microsoft\Windows\CurrentVersion\Run"
+                     Name="LevelPrintClient" Type="string"
+                     Value="&quot;[INSTALLFOLDER]LevelPrintClient.exe&quot;" />
+    </Component>
+
+    <!-- Startmenu-snelkoppeling (alle gebruikers) zodat de app overal te openen is. -->
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenuShortcut" Guid="B2D4F6A8-1C3E-4A5B-8D7F-9E0A1B2C3D4E">
+        <Shortcut Id="AppShortcut" Name="LevelPrint Client"
+                  Description="LevelPrint - printen via je laptop"
+                  Target="[INSTALLFOLDER]LevelPrintClient.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="AppIcon.ico" />
+        <RegistryValue Root="HKLM" Key="SOFTWARE\LevelPrint" Name="StartMenuShortcut"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="LevelPrint Client" Level="1">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentRef Id="RegConfig" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+
+    <!-- Printer/poort aanmaken bij installatie, verwijderen bij deinstallatie. De SetProperty zet de
+         opdrachtregel (met opgeloste paden) als CustomActionData voor de deferred actie. -->
+    <SetProperty Id="CaInstall" Sequence="execute" Before="CaInstall"
+      Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -ExecutionPolicy Bypass -NoProfile -File &quot;[INSTALLFOLDER]ca-install.ps1&quot;" />
+    <CustomAction Id="CaInstall" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec64"
+                  Execute="deferred" Impersonate="no" Return="check" />
+
+    <SetProperty Id="CaUninstall" Sequence="execute" Before="CaUninstall"
+      Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -ExecutionPolicy Bypass -NoProfile -File &quot;[INSTALLFOLDER]ca-uninstall.ps1&quot;" />
+    <CustomAction Id="CaUninstall" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec64"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+
+    <!-- Start de agent meteen na installatie, in de sessie van de gebruiker die installeert
+         (Impersonate=yes), zodat het tray-icoon direct verschijnt zonder opnieuw aanmelden. -->
+    <SetProperty Id="WixShellExecTarget" Sequence="execute" Before="LaunchApp"
+                 Value="[INSTALLFOLDER]LevelPrintClient.exe" />
+    <CustomAction Id="LaunchApp" BinaryRef="Wix4UtilCA_X64" DllEntry="WixShellExec"
+                  Execute="immediate" Impersonate="yes" Return="ignore" />
+
+    <InstallExecuteSequence>
+      <!-- CaInstall leest HKLM\SOFTWARE\LevelPrint: pas NA WriteRegistryValues (en dus na InstallFiles).
+           CaUninstall voor RemoveRegistryValues, zodat de config nog leesbaar is (bestanden staan er dan ook nog). -->
+      <Custom Action="CaInstall" After="WriteRegistryValues" Condition="NOT Installed" />
+      <Custom Action="CaUninstall" Before="RemoveRegistryValues" Condition="REMOVE=&quot;ALL&quot;" />
+      <!-- Enkel bij een interactieve install (dubbelklik, UILevel 5 / basic 4) de app starten.
+           Bij een stille update (/qn, UILevel 2) niet: die draait als SYSTEM en zou de app in sessie 0
+           starten (onzichtbaar + poortconflict). Na een stille update start de app bij volgende aanmelding
+           via de Run-sleutel. -->
+      <Custom Action="LaunchApp" After="InstallFinalize" Condition="(NOT Installed) AND (UILevel &gt;= 4)" />
+    </InstallExecuteSequence>
+
+  </Package>
+</Wix>

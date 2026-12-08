@@ -1,0 +1,12 @@
+bin/
+obj/
+client/deploy/publish/
+client/deploy/msi/*.msi
+client/deploy/msi/*.wixpdb
+client/deploy/msi/app.ico
+client/deploy/msi/version.json
+staging/
+signed/
+dist/
+*.user
+.vs/

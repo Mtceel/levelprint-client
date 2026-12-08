@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SignPath artifact configuration "msi": the installer itself (its contents were signed in the "app" step).
+     Paste this into SignPath > Project levelprint-client > Artifact configurations (slug: msi). -->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <zip-file>
+    <msi-file path="LevelPrintClient.msi">
+      <authenticode-sign/>
+    </msi-file>
+  </zip-file>
+</artifact-configuration>

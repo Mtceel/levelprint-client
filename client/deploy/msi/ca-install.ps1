@@ -1,0 +1,51 @@
+<#
+  Deferred custom action for the MSI (runs as SYSTEM after the files are copied). Reads its settings
+  from HKLM\SOFTWARE\LevelPrint (written natively by the MSI from its properties), writes appsettings.json
+  and creates the virtual printer + RAW TCP/IP port. No parameters, so no fragile MSI marshaling.
+#>
+$ErrorActionPreference = "Stop"
+$reg = "HKLM:\SOFTWARE\LevelPrint"
+$cfg = Get-ItemProperty -Path $reg
+
+$installDir = $cfg.InstallDir
+$port       = [int]$cfg.ListenPort
+$printer    = $cfg.PrinterName
+$driver     = "Microsoft PS Class Driver"
+$portName   = "LevelPrint_$port"
+
+# appsettings.json naast de exe
+$settings = [ordered]@{
+    ServerBaseUrl        = [string]$cfg.ServerBaseUrl
+    TenantId             = [string]$cfg.TenantId
+    ClientId             = [string]$cfg.ClientId
+    ApiScope             = [string]$cfg.ApiScope
+    ListenPort           = $port
+    StatusRefreshSeconds = 300
+    QueueRetrySeconds    = 60
+}
+$settings | ConvertTo-Json | Set-Content -Path (Join-Path $installDir "appsettings.json") -Encoding UTF8
+
+# driver + RAW-poort + printer (idempotent)
+if (-not (Get-PrinterDriver -Name $driver -ErrorAction SilentlyContinue)) { Add-PrinterDriver -Name $driver }
+if (-not (Get-PrinterPort   -Name $portName -ErrorAction SilentlyContinue)) { Add-PrinterPort -Name $portName -PrinterHostAddress "127.0.0.1" -PortNumber $port }
+if (Get-Printer -Name $printer -ErrorAction SilentlyContinue) {
+    Set-Printer -Name $printer -PortName $portName -DriverName $driver
+} else {
+    Add-Printer -Name $printer -DriverName $driver -PortName $portName
+}
+
+# Geplande SYSTEM-taak voor automatische updates (dagelijks + bij opstarten, geen UAC).
+$taskName  = "LevelPrint Client Update"
+$updScript = Join-Path $installDir "update-check.ps1"
+if (Test-Path $updScript) {
+    try {
+        $action    = New-ScheduledTaskAction -Execute "powershell.exe" `
+                        -Argument "-ExecutionPolicy Bypass -NoProfile -WindowStyle Hidden -File `"$updScript`""
+        $trigStart = New-ScheduledTaskTrigger -AtStartup
+        $trigDaily = New-ScheduledTaskTrigger -Daily -At 1:00PM
+        $principal = New-ScheduledTaskPrincipal -UserId "NT AUTHORITY\SYSTEM" -LogonType ServiceAccount -RunLevel Highest
+        $settings  = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+        Register-ScheduledTask -TaskName $taskName -Action $action -Trigger @($trigStart, $trigDaily) `
+                        -Principal $principal -Settings $settings -Force | Out-Null
+    } catch { }
+}

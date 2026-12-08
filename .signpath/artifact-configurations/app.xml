@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SignPath artifact configuration "app": the exe + the PowerShell scripts that go into the MSI.
+     Paste this into SignPath > Project levelprint-client > Artifact configurations (slug: app). -->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <zip-file>
+    <pe-file path="LevelPrintClient.exe">
+      <authenticode-sign/>
+    </pe-file>
+    <powershell-file path="ca-install.ps1">
+      <authenticode-sign/>
+    </powershell-file>
+    <powershell-file path="ca-uninstall.ps1">
+      <authenticode-sign/>
+    </powershell-file>
+    <powershell-file path="update-check.ps1">
+      <authenticode-sign/>
+    </powershell-file>
+  </zip-file>
+</artifact-configuration>
