@@ -43,7 +43,7 @@ public class UpdateService
     }
 
     /// <summary>Start the update task. Falls back to a UAC prompt on installs where users may not start it.</summary>
-    public static (bool Ok, string Message) StartInstall()
+    public static (bool Ok, string Message) StartInstall(bool allowPrompt = true)
     {
         var args = $"/run /tn \"{TaskName}\"";
         try
@@ -58,6 +58,8 @@ public class UpdateService
             if (p is not null && p.WaitForExit(15000) && p.ExitCode == 0) return (true, "");
         }
         catch { /* fall through to elevated attempt */ }
+        // Automatic update: never pop a UAC prompt; the daily SYSTEM task will pick it up.
+        if (!allowPrompt) return (false, "Update volgt automatisch.");
 
         try
         {

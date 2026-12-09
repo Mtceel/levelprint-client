@@ -415,6 +415,7 @@ public class MainForm : Form
         if (!a.SignedIn) Row("allowed", Faint, "Printen", "Meld je aan om te zien of je mag printen.", null, null);
         else if (a.Allowed == true) Row("allowed", Green, "Printen toegestaan", "Afdrukken gaan naar je wachtrij op de server.", "Vernieuwen", () => _ = _app.RefreshStatusAsync());
         else if (a.Allowed == false) Row("allowed", Red, "Printen staat uit", "Vraag je beheerder om printen via laptop aan te zetten.", "Vernieuwen", () => _ = _app.RefreshStatusAsync());
+        else if (a.ServerReachable == true) Row("allowed", Orange, "Aanmelding niet aanvaard", "De server herkent je aanmelding niet. Meld opnieuw aan.", "Aanmelden", () => _ = _app.SignInAsync());
         else Row("allowed", Faint, "Printen: onbekend", "De server is niet bereikbaar.", "Opnieuw", () => _ = _app.RefreshStatusAsync());
 
         if (a.PrinterInstalled) Row("printer", Green, "Printer \"LevelPrint\"", "Klaar. Kies ze in het afdrukvenster.", null, null);

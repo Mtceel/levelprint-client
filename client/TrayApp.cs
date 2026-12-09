@@ -25,6 +25,7 @@ public class TrayApp : ApplicationContext
     private readonly Control _sync;              // marshals background callbacks onto the UI thread
     private readonly System.Windows.Forms.Timer _retryTimer;
     private readonly System.Windows.Forms.Timer _statusTimer;
+    private readonly System.Windows.Forms.Timer _updateTimer;
     private MainForm? _form;
 
     private bool _signedIn;
@@ -96,6 +97,9 @@ public class TrayApp : ApplicationContext
         // The heartbeat doubles as the status refresh (signed in? allowed?) and the online/offline signal.
         _statusTimer = new System.Windows.Forms.Timer { Interval = Math.Clamp(_cfg.HeartbeatSeconds, 15, 600) * 1000 };
         _statusTimer.Tick += (_, _) => _ = RefreshStatusAsync();
+        // Auto-update: look for a new version every 2 hours and install it on its own.
+        _updateTimer = new System.Windows.Forms.Timer { Interval = 2 * 60 * 60 * 1000 };
+        _updateTimer.Tick += (_, _) => _ = CheckForUpdatesAsync(autoInstall: true);
 
         _capture.JobCaptured += OnJobCaptured;
         _capture.Failed += ex => Post(() => Balloon("LevelPrint", "Kon een afdruk niet opvangen: " + ex.Message, ToolTipIcon.Warning));
@@ -151,7 +155,8 @@ public class TrayApp : ApplicationContext
         if (!_signedIn && authOk && background)
             Balloon("LevelPrint", "Meld je één keer aan met Microsoft om te kunnen printen. Klik op dit icoon.", ToolTipIcon.Info);
         await ProcessQueueAsync();
-        await CheckForUpdatesAsync();
+        _updateTimer.Start();
+        await CheckForUpdatesAsync(autoInstall: true);
     }
 
     private void OnJobCaptured(string file) => Post(() => { Queue = QueueCount(); RaiseState(); _ = ProcessQueueAsync(); });
@@ -271,7 +276,7 @@ public class TrayApp : ApplicationContext
 
     // ---- updates ----------------------------------------------------------------------
 
-    public async Task CheckForUpdatesAsync()
+    public async Task CheckForUpdatesAsync(bool autoInstall = false)
     {
         if (PackageInfo.IsPackaged || UpdateBusy) return;
         UpdateText = "Zoeken naar updates…";
@@ -281,12 +286,22 @@ public class TrayApp : ApplicationContext
         else if (info.Newer) { NewVersion = info.Version; UpdateText = $"Nieuwe versie {info.Version} beschikbaar"; }
         else { NewVersion = null; UpdateText = "Je hebt de nieuwste versie"; }
         RaiseState();
+
+        // Install by itself, but never while a print is still waiting to be uploaded (the install restarts the app;
+        // queued files survive, but don't interrupt an upload in progress). The SYSTEM task checks hash + signature.
+        if (autoInstall && info is { Newer: true } && QueueCount() == 0 && _processing == 0)
+        {
+            Balloon("LevelPrint", $"LevelPrint wordt bijgewerkt naar versie {info.Version}…", ToolTipIcon.Info);
+            InstallUpdate(silent: true);
+        }
     }
 
-    public void InstallUpdate()
+    public void InstallUpdate() => InstallUpdate(silent: false);
+
+    private void InstallUpdate(bool silent)
     {
         var started = DateTime.Now;
-        var (ok, msg) = UpdateService.StartInstall();
+        var (ok, msg) = UpdateService.StartInstall(allowPrompt: !silent);
         UpdateText = ok ? "Bijwerken gestart…" : msg;
         UpdateBusy = ok;
         RaiseState();

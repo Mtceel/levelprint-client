@@ -55,6 +55,11 @@ public class AuthService
         try
         {
             var r = await _app.AcquireTokenSilent(_scopes, account).ExecuteAsync();
+            // MSAL only looks at the access token's lifetime. The id token (what we send) lives ~1 h and can
+            // already be expired while the cached access token is still valid -> the server refuses it and
+            // the app shows "Printen: onbekend". Force a refresh when the id token is (almost) expired.
+            if (_useIdToken && IdTokenExpiresSoon(r))
+                r = await _app.AcquireTokenSilent(_scopes, account).WithForceRefresh(true).ExecuteAsync();
             return ToToken(r);
         }
         catch (MsalUiRequiredException)
@@ -84,6 +89,13 @@ public class AuthService
     {
         foreach (var a in await _app.GetAccountsAsync())
             await _app.RemoveAsync(a);
+    }
+
+    private static bool IdTokenExpiresSoon(AuthenticationResult r)
+    {
+        var exp = r.ClaimsPrincipal?.FindFirst("exp")?.Value;
+        if (r.IdToken is null || !long.TryParse(exp, out var secs)) return r.IdToken is null;
+        return DateTimeOffset.FromUnixTimeSeconds(secs) < DateTimeOffset.UtcNow.AddMinutes(5);
     }
 
     private AuthToken ToToken(AuthenticationResult r) =>
