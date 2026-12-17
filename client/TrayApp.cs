@@ -199,9 +199,17 @@ public class TrayApp : ApplicationContext
     public async Task RefreshStatusAsync()
     {
         AuthToken? token = null;
-        try { token = await _auth.GetSilentAsync(); } catch { /* not signed in / auth unavailable */ }
-        _signedIn = token is not null;
-        Username = token?.Username;
+        var offline = false;
+        try { token = await _auth.GetSilentAsync(); }
+        catch
+        {
+            // Microsoft unreachable (no network yet after start-up/sleep). Still signed in when an account is
+            // cached: show "no connection" and retry at the next tick instead of "Niet aangemeld".
+            try { offline = await _auth.HasAccountAsync(); } catch { }
+        }
+        _signedIn = token is not null || offline;
+        if (token is not null) Username = token.Username;
+        else if (!offline) Username = null;
 
         // Heartbeat: always sent (also when not signed in) so the laptop shows up online in the admin.
         Queue = QueueCount();
@@ -348,7 +356,9 @@ public class TrayApp : ApplicationContext
                 : Array.Empty<string>();
             if (files.Length == 0) return;
 
-            if (!_signedIn && await _auth.GetSilentAsync() is null)
+            AuthToken? silent = null;
+            if (!_signedIn) { try { silent = await _auth.GetSilentAsync(); } catch { return; /* offline: retry later */ } }
+            if (!_signedIn && silent is null)
             {
                 Balloon("LevelPrint", $"{files.Length} afdruk(ken) wachten. Meld je aan met Microsoft om te printen.", ToolTipIcon.Warning);
                 return;
@@ -359,6 +369,7 @@ public class TrayApp : ApplicationContext
                 UploadOutcome outcome;
                 try { outcome = await _uploader.UploadAsync(file, _cts.Token); }
                 catch (OperationCanceledException) { return; }
+                catch { outcome = UploadOutcome.Retry; }      // no network: keep the job, try again later
 
                 switch (outcome)
                 {

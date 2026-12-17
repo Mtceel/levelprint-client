@@ -59,14 +59,25 @@ public class AuthService
             // already be expired while the cached access token is still valid -> the server refuses it and
             // the app shows "Printen: onbekend". Force a refresh when the id token is (almost) expired.
             if (_useIdToken && IdTokenExpiresSoon(r))
-                r = await _app.AcquireTokenSilent(_scopes, account).WithForceRefresh(true).ExecuteAsync();
+            {
+                try { r = await _app.AcquireTokenSilent(_scopes, account).WithForceRefresh(true).ExecuteAsync(); }
+                catch (Exception ex) when (ex is not MsalUiRequiredException && !IdTokenExpired(r))
+                {
+                    // No network right now (laptop just woke up): the current token is still valid for a few minutes.
+                }
+            }
             return ToToken(r);
         }
         catch (MsalUiRequiredException)
         {
-            return null;
+            return null;                                    // really signed out (refresh token gone/revoked)
         }
+        // Any other error (no network, Microsoft unreachable) is thrown: the caller treats it as
+        // "signed in, but offline" - NOT as signed out, so nobody is asked to sign in again for nothing.
     }
+
+    /// <summary>Is there a signed-in account in the cache (works offline)?</summary>
+    public async Task<bool> HasAccountAsync() => (await _app.GetAccountsAsync()).Any();
 
     /// <summary>Interactive sign-in (opens the system browser). Returns null if the user cancels.</summary>
     public async Task<AuthToken?> SignInAsync()
@@ -96,6 +107,12 @@ public class AuthService
         var exp = r.ClaimsPrincipal?.FindFirst("exp")?.Value;
         if (r.IdToken is null || !long.TryParse(exp, out var secs)) return r.IdToken is null;
         return DateTimeOffset.FromUnixTimeSeconds(secs) < DateTimeOffset.UtcNow.AddMinutes(5);
+    }
+
+    private static bool IdTokenExpired(AuthenticationResult r)
+    {
+        var exp = r.ClaimsPrincipal?.FindFirst("exp")?.Value;
+        return r.IdToken is null || !long.TryParse(exp, out var secs) || DateTimeOffset.FromUnixTimeSeconds(secs) <= DateTimeOffset.UtcNow;
     }
 
     private AuthToken ToToken(AuthenticationResult r) =>

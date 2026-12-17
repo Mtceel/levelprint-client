@@ -10,7 +10,10 @@ $cfg = Get-ItemProperty -Path $reg
 $installDir = $cfg.InstallDir
 $port       = [int]$cfg.ListenPort
 $printer    = $cfg.PrinterName
-$driver     = "Microsoft PS Class Driver"
+# Windows' own colour PostScript driver (signed, colour + A3). The black-and-white "Microsoft PS Class
+# Driver" (used up to v0.16) only when the colour driver is missing on this Windows.
+$driver     = "MS Publisher Color Printer"
+$fallback   = "Microsoft PS Class Driver"
 $portName   = "LevelPrint_$port"
 
 # appsettings.json naast de exe
@@ -32,14 +35,23 @@ try { New-Item -ItemType Directory -Force -Path $logDir | Out-Null } catch {}
 function Write-InstallLog($m) { try { "$(Get-Date -Format s)  $m" | Add-Content -Path (Join-Path $logDir "install.log") } catch {} }
 for ($try = 1; $try -le 3; $try++) {
     try {
-        if (-not (Get-PrinterDriver -Name $driver -ErrorAction SilentlyContinue)) { Add-PrinterDriver -Name $driver }
+        if (-not (Get-PrinterDriver -Name $driver -ErrorAction SilentlyContinue)) {
+            try { Add-PrinterDriver -Name $driver }
+            catch {
+                Write-InstallLog "kleurendriver niet beschikbaar ($($_.Exception.Message)), terugval op $fallback"
+                $driver = $fallback
+                if (-not (Get-PrinterDriver -Name $driver -ErrorAction SilentlyContinue)) { Add-PrinterDriver -Name $driver }
+            }
+        }
         if (-not (Get-PrinterPort   -Name $portName -ErrorAction SilentlyContinue)) { Add-PrinterPort -Name $portName -PrinterHostAddress "127.0.0.1" -PortNumber $port }
         if (Get-Printer -Name $printer -ErrorAction SilentlyContinue) {
             Set-Printer -Name $printer -PortName $portName -DriverName $driver
         } else {
             Add-Printer -Name $printer -DriverName $driver -PortName $portName
         }
-        Write-InstallLog "printer $printer ok (poort $portName)"
+        # A4 + colour as defaults (the colour driver starts on Letter). Not fatal.
+        try { Set-PrintConfiguration -PrinterName $printer -PaperSize A4 -Color $true } catch { Write-InstallLog "standaardinstellingen: $($_.Exception.Message)" }
+        Write-InstallLog "printer $printer ok (driver $driver, poort $portName)"
         break
     } catch {
         Write-InstallLog "printer instellen poging ${try} mislukt: $($_.Exception.Message)"

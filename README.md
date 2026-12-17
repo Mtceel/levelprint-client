@@ -5,7 +5,7 @@ A small Windows tray app that lets people print from their laptop to the follow-
 
 How it works:
 
-1. The installer adds a printer **"LevelPrint"** (inbox *Microsoft PS Class Driver*) with a RAW TCP/IP
+1. The installer adds a printer **"LevelPrint"** (inbox colour driver *MS Publisher Color Printer*; falls back to the black-and-white *Microsoft PS Class Driver* if missing) with a RAW TCP/IP
    port to `127.0.0.1:9101`.
 2. The tray app listens on that local port, catches the print job and uploads it over HTTPS to the
    LevelPrint server, together with a Microsoft sign-in token (MSAL, public client, signed in once).

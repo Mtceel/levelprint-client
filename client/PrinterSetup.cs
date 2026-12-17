@@ -14,6 +14,9 @@ namespace Stapel.Client;
 public static class PrinterSetup
 {
     public const string PrinterName = "LevelPrint";
+    /// <summary>Inbox colour PostScript driver (Windows' own, signed): colour + A3.</summary>
+    public const string ColorDriverName = "MS Publisher Color Printer";
+    /// <summary>Fallback: inbox, black-and-white, Letter/A4 only.</summary>
     public const string DriverName = "Microsoft PS Class Driver";
     public const string SetupArg = "--setup-printer";
     public const string RemoveArg = "--remove-printer";
@@ -59,9 +62,11 @@ public static class PrinterSetup
     {
         try
         {
-            EnsureDriver();
+            var driver = EnsureDriver();
             EnsurePort(port);
-            EnsurePrinter(port);
+            EnsurePrinter(port, driver);
+            SetDefaults();
+            Log($"install ok: driver {driver}");
             return 0;
         }
         catch (Exception ex)
@@ -89,14 +94,32 @@ public static class PrinterSetup
         return rc;
     }
 
-    private static void EnsureDriver()
+    /// <summary>
+    /// The colour driver that ships with Windows (signed, so no extra trust needed); the black-and-white
+    /// Microsoft PS Class Driver only when that one is missing. Own unsigned drivers are refused by Windows.
+    /// </summary>
+    private static string EnsureDriver()
     {
-        // Inbox driver from the driver store; no-op when already installed.
-        if (!InstallPrinterDriverFromPackage(null, null, DriverName, null, 0))
+        foreach (var name in new[] { ColorDriverName, DriverName })
         {
-            var err = Marshal.GetLastWin32Error();
-            if (err != 0) throw new Win32Exception(err, "InstallPrinterDriverFromPackage");
+            // Inbox driver from the driver store; no-op when already installed.
+            if (InstallPrinterDriverFromPackage(null, null, name, null, 0) || Marshal.GetLastWin32Error() == 0) return name;
+            Log($"driver {name} niet gelukt (fout {Marshal.GetLastWin32Error()})");
         }
+        throw new InvalidOperationException("Geen printerdriver kunnen installeren.");
+    }
+
+    /// <summary>A4 and colour as the printer's defaults (the colour driver starts on Letter).</summary>
+    private static void SetDefaults()
+    {
+        try
+        {
+            using var p = Process.Start(new ProcessStartInfo("powershell.exe",
+                $"-NoProfile -NonInteractive -Command \"Set-PrintConfiguration -PrinterName '{PrinterName}' -PaperSize A4 -Color $true\"")
+                { UseShellExecute = false, CreateNoWindow = true });
+            if (p is not null && !p.WaitForExit(30000)) p.Kill();
+        }
+        catch (Exception ex) { Log("standaardinstellingen: " + ex.Message); }
     }
 
     private static void EnsurePort(int port)
@@ -115,7 +138,7 @@ public static class PrinterSetup
         p.Put();
     }
 
-    private static void EnsurePrinter(int port)
+    private static void EnsurePrinter(int port, string driver)
     {
         var portName = PortName(port);
         using (var s = new ManagementObjectSearcher($"SELECT * FROM Win32_Printer WHERE Name = '{PrinterName}'"))
@@ -123,7 +146,7 @@ public static class PrinterSetup
                 using (existing)
                 {
                     existing["PortName"] = portName;
-                    existing["DriverName"] = DriverName;
+                    existing["DriverName"] = driver;
                     existing.Put();
                     return;
                 }
@@ -131,7 +154,7 @@ public static class PrinterSetup
         using var cls = new ManagementClass(@"root\cimv2", "Win32_Printer", null);
         using var p = cls.CreateInstance();
         p["DeviceID"] = PrinterName;
-        p["DriverName"] = DriverName;
+        p["DriverName"] = driver;
         p["PortName"] = portName;
         p["Network"] = false;
         p["Shared"] = false;
