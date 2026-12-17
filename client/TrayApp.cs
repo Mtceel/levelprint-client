@@ -216,6 +216,7 @@ public class TrayApp : ApplicationContext
         var hb = await _uploader.HeartbeatAsync(token, Queue);
         ServerReachable = hb is not null;
         if (hb is not null) LastContact = DateTime.Now;
+        MaybeAutoUpdate(hb?.LatestVersion);
 
         if (!_signedIn)
         {
@@ -302,6 +303,23 @@ public class TrayApp : ApplicationContext
             Balloon("LevelPrint", $"LevelPrint wordt bijgewerkt naar versie {info.Version}…", ToolTipIcon.Info);
             InstallUpdate(silent: true);
         }
+    }
+
+    private DateTime _lastAutoUpdate = DateTime.MinValue;
+
+    /// <summary>
+    /// The heartbeat (every minute) says which client version the server offers. Newer than us: update
+    /// straight away, so a new version reaches every running laptop within a minute or two. Retried at most
+    /// every 10 minutes (e.g. while a print is still waiting to be uploaded, or when an install failed).
+    /// </summary>
+    private void MaybeAutoUpdate(string? latest)
+    {
+        if (latest is null || !Version.TryParse(latest, out var lv) || !Version.TryParse(DeviceInfo.ClientVersion, out var cv)) return;
+        if (lv <= cv || UpdateBusy || PackageInfo.IsPackaged) return;
+        if (DateTime.Now - _lastAutoUpdate < TimeSpan.FromMinutes(10)) return;
+        if (QueueCount() > 0 || _processing != 0) return;          // don't count this as a try: retry next minute
+        _lastAutoUpdate = DateTime.Now;
+        _ = CheckForUpdatesAsync(autoInstall: true);
     }
 
     public void InstallUpdate() => InstallUpdate(silent: false);

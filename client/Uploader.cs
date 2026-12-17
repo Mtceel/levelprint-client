@@ -19,7 +19,7 @@ public enum UploadOutcome
 public record ClientStatus(bool Allowed, string? User, string? Display);
 
 /// <summary>Server reply to a heartbeat. Allowed is null when not signed in.</summary>
-public record HeartbeatResult(bool SignedIn, bool? Allowed, string? User, string? Display, int IntervalSeconds);
+public record HeartbeatResult(bool SignedIn, bool? Allowed, string? User, string? Display, int IntervalSeconds, string? LatestVersion = null);
 
 /// <summary>Talks to the server's /api/client endpoints with the Microsoft bearer token.</summary>
 public class Uploader
@@ -64,7 +64,7 @@ public class Uploader
             if (!resp.IsSuccessStatusCode) return null;
             var dto = await resp.Content.ReadFromJsonAsync<HeartbeatDto>();
             return dto is null ? null : new HeartbeatResult(dto.signedIn, dto.allowed, dto.user, dto.display,
-                dto.intervalSeconds <= 0 ? 60 : dto.intervalSeconds);
+                dto.intervalSeconds <= 0 ? 60 : dto.intervalSeconds, dto.latestVersion);
         }
         catch
         {
@@ -72,7 +72,7 @@ public class Uploader
         }
     }
 
-    private record HeartbeatDto(int intervalSeconds, bool signedIn, bool? allowed, string? user, string? display);
+    private record HeartbeatDto(int intervalSeconds, bool signedIn, bool? allowed, string? user, string? display, string? latestVersion);
 
     /// <summary>Am I signed in and allowed to print? Null when offline or not signed in.</summary>
     public async Task<ClientStatus?> GetStatusAsync()

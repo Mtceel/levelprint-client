@@ -67,7 +67,9 @@ if (Test-Path $updScript) {
         $action    = New-ScheduledTaskAction -Execute "powershell.exe" `
                         -Argument "-ExecutionPolicy Bypass -NoProfile -WindowStyle Hidden -File `"$updScript`""
         $trigStart = New-ScheduledTaskTrigger -AtStartup
-        $trigDaily = New-ScheduledTaskTrigger -Daily -At 1:00PM
+        # Every 30 minutes (only reads version.json; downloads only when there is a newer version).
+        # The running app updates even faster: the heartbeat tells it about a new version within a minute.
+        $trigDaily = New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Minutes 30)
         $principal = New-ScheduledTaskPrincipal -UserId "NT AUTHORITY\SYSTEM" -LogonType ServiceAccount -RunLevel Highest
         $settings  = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
         Register-ScheduledTask -TaskName $taskName -Action $action -Trigger @($trigStart, $trigDaily) `
