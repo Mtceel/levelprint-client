@@ -69,7 +69,8 @@ if (Test-Path $updScript) {
         $trigStart = New-ScheduledTaskTrigger -AtStartup
         # Every 30 minutes (only reads version.json; downloads only when there is a newer version).
         # The running app updates even faster: the heartbeat tells it about a new version within a minute.
-        $trigDaily = New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Minutes 30)
+        # RandomDelay: not every laptop at :00 and :30 sharp.
+        $trigDaily = New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Minutes 30) -RandomDelay (New-TimeSpan -Minutes 25)
         $principal = New-ScheduledTaskPrincipal -UserId "NT AUTHORITY\SYSTEM" -LogonType ServiceAccount -RunLevel Highest
         $settings  = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
         Register-ScheduledTask -TaskName $taskName -Action $action -Trigger @($trigStart, $trigDaily) `

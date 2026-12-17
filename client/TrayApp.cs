@@ -166,7 +166,12 @@ public class TrayApp : ApplicationContext
     public void ShowWindow()
     {
         if (_form is null || _form.IsDisposed) _form = new MainForm(this);
-        if (!_form.Visible) _form.Show();
+        if (!_form.Visible)
+        {
+            _form.Show();
+            // Hidden, the overview is refreshed only every 5 minutes: fetch it fresh when the window opens.
+            if (OverviewTime is null || DateTime.Now - OverviewTime.Value > TimeSpan.FromMinutes(1)) _ = RefreshStatusAsync();
+        }
         if (_form.WindowState == FormWindowState.Minimized) _form.WindowState = FormWindowState.Normal;
         _form.Activate();
         _form.BringToFront();
@@ -217,6 +222,10 @@ public class TrayApp : ApplicationContext
         ServerReachable = hb is not null;
         if (hb is not null) LastContact = DateTime.Now;
         MaybeAutoUpdate(hb?.LatestVersion);
+        // The server sets the pace (it slows every laptop down when there are many) with ±15 % spread, so
+        // laptops that started together (8:00, after a server restart) don't keep knocking at the same second.
+        var secs = Math.Clamp(hb?.IntervalSeconds ?? _cfg.HeartbeatSeconds, 30, 900);
+        _statusTimer.Interval = (int)(secs * 1000 * (0.85 + Random.Shared.NextDouble() * 0.3));
 
         if (!_signedIn)
         {
@@ -235,8 +244,10 @@ public class TrayApp : ApplicationContext
         PrinterInstalled = PrinterSetup.IsInstalled(_cfg.ListenPort);
         _printerItem.Visible = !PrinterInstalled;
 
-        // My jobs + usage for the window. Fetched with the heartbeat while signed in.
-        if (_signedIn && hb is { SignedIn: true })
+        // My jobs + usage for the window: every heartbeat while the window is open, otherwise every 5 minutes
+        // (it's an extra request with several queries - no need for 200 hidden windows to ask every minute).
+        var windowOpen = _form is { IsDisposed: false, Visible: true };
+        if (_signedIn && hb is { SignedIn: true } && (windowOpen || OverviewTime is null || DateTime.Now - OverviewTime.Value > TimeSpan.FromMinutes(5)))
         {
             var ov = await _uploader.GetOverviewAsync();
             if (ov is not null) { Overview = ov; OverviewTime = DateTime.Now; }
@@ -312,10 +323,18 @@ public class TrayApp : ApplicationContext
     /// straight away, so a new version reaches every running laptop within a minute or two. Retried at most
     /// every 10 minutes (e.g. while a print is still waiting to be uploaded, or when an install failed).
     /// </summary>
+    private string? _seenVersion;
+    private DateTime _seenAt;
+
     private void MaybeAutoUpdate(string? latest)
     {
         if (latest is null || !Version.TryParse(latest, out var lv) || !Version.TryParse(DeviceInfo.ClientVersion, out var cv)) return;
         if (lv <= cv || UpdateBusy || PackageInfo.IsPackaged) return;
+        // Spread the downloads (~60 MB each) over 30 minutes: every laptop gets its own fixed slot from its
+        // device id, so 200 laptops don't all pull the MSI through the tunnel in the same minute.
+        if (_seenVersion != latest) { _seenVersion = latest; _seenAt = DateTime.Now; }
+        var slot = TimeSpan.FromSeconds(Convert.ToInt32(DeviceInfo.DeviceId[..4], 16) % 1800);
+        if (DateTime.Now - _seenAt < slot) return;
         if (DateTime.Now - _lastAutoUpdate < TimeSpan.FromMinutes(10)) return;
         if (QueueCount() > 0 || _processing != 0) return;          // don't count this as a try: retry next minute
         _lastAutoUpdate = DateTime.Now;
